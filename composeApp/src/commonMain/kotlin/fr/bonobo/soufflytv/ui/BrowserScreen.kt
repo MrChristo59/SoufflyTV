@@ -65,6 +65,7 @@ import fr.bonobo.soufflytv.data.detail
 import fr.bonobo.soufflytv.data.kindLabel
 import fr.bonobo.soufflytv.data.movieMetaLine
 import fr.bonobo.soufflytv.data.ratingValue
+import fr.bonobo.soufflytv.model.Category
 import fr.bonobo.soufflytv.model.Channel
 import fr.bonobo.soufflytv.model.ItemType
 import fr.bonobo.soufflytv.model.MovieInfo
@@ -410,19 +411,51 @@ private fun RailItem(
     }
 }
 
+private sealed interface CategoryRowItem {
+    data class SourceHeader(val name: String, val count: Int, val collapsed: Boolean) : CategoryRowItem
+    data class Entry(val category: Category, val indented: Boolean) : CategoryRowItem
+}
+
 @Composable
 private fun CategoryPane(model: BrowserModel, modifier: Modifier) {
     val selectedFocus = remember { FocusRequester() }
     var selectedFocused by remember { mutableStateOf(false) }
     val listState = model.categoryListState
     val selectedId = model.selected?.id
+    var collapsedSources by remember(model.section) { mutableStateOf<Set<String>>(emptySet()) }
+
+    val rows = remember(model.categories, collapsedSources) {
+        val hasGroups = model.categories.any { it.sourceName != null }
+        if (!hasGroups) {
+            model.categories.map { CategoryRowItem.Entry(it, indented = false) }
+        } else {
+            buildList<CategoryRowItem> {
+                val special = model.categories.filter { it.sourceName == null }
+                special.forEach { add(CategoryRowItem.Entry(it, indented = false)) }
+                val grouped = LinkedHashMap<String, MutableList<Category>>()
+                model.categories.filter { it.sourceName != null }.forEach { cat ->
+                    grouped.getOrPut(cat.sourceName!!) { ArrayList() } += cat
+                }
+                grouped.forEach { (sourceName, cats) ->
+                    val collapsed = sourceName in collapsedSources
+                    add(CategoryRowItem.SourceHeader(sourceName, cats.size, collapsed))
+                    if (!collapsed) {
+                        cats.forEach { add(CategoryRowItem.Entry(it, indented = true)) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectedListIndex(): Int =
+        rows.indexOfFirst { it is CategoryRowItem.Entry && it.category.id == selectedId } + 1 // ligne 0 : en-tête
 
     // Télécommande : à l'ouverture et au retour du lecteur, le focus va sur la catégorie choisie
     KeepFocus(
         selectedFocus, selectedId, model.loadedOnce, model.contentFocusToken,
         isFocused = { selectedFocused || selectedId == null || model.returnFocusId != null },
         prepare = {
-            val item = model.categories.indexOfFirst { it.id == selectedId } + 1 // ligne 0 : en-tête
+            val item = selectedListIndex()
             if (item > 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == item }) {
                 listState.scrollToItem((item - 3).coerceAtLeast(0))
             }
@@ -448,7 +481,7 @@ private fun CategoryPane(model: BrowserModel, modifier: Modifier) {
                 scope.launch {
                     withFrameNanos { } // laisse la catégorie atteinte signaler son focus
                     if (selectedFocused) return@launch
-                    val item = model.categories.indexOfFirst { it.id == selectedId } + 1 // ligne 0 : en-tête
+                    val item = selectedListIndex()
                     if (item > 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == item }) {
                         listState.scrollToItem((item - 3).coerceAtLeast(0))
                         withFrameNanos { }
@@ -471,45 +504,87 @@ private fun CategoryPane(model: BrowserModel, modifier: Modifier) {
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
-        items(model.categories) { category ->
-            val selected = category.id == model.selected?.id
-            val icon = when {
-                category.id == FAVORITES -> AppIcons.Star
-                category.id == RECENTS -> AppIcons.History
-                // contrôle parental : le code PIN sera demandé
-                model.isLocked(category) -> AppIcons.Lock
-                else -> null
-            }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 1.dp)
-                    .then(
-                        if (selected) {
-                            Modifier.focusRequester(selectedFocus).onFocusChanged { selectedFocused = it.isFocused }
-                        } else Modifier
-                    )
-                    .tvClickable(selected = selected) { model.select(category) }
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier.size(width = 3.dp, height = 18.dp)
-                        .background(if (selected) Cm.Cyan else Color.Transparent, RoundedCornerShape(2.dp))
-                )
-                Spacer(Modifier.width(10.dp))
-                if (icon != null) {
-                    Icon(icon, contentDescription = null, tint = Cm.Cyan, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
+        items(rows) { row ->
+            when (row) {
+                is CategoryRowItem.SourceHeader -> {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 2.dp)
+                            .background(Cm.Surface, RoundedCornerShape(8.dp))
+                            .tvClickable(shape = RoundedCornerShape(8.dp)) {
+                                collapsedSources = if (row.collapsed) collapsedSources - row.name else collapsedSources + row.name
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (row.collapsed) "▸" else "▾",
+                            color = Cm.Cyan,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            row.name.uppercase(),
+                            style = MonoLabel,
+                            color = Cm.Cyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "${row.count}",
+                            style = MonoLabel,
+                            color = Cm.TextMuted,
+                            fontSize = 11.sp,
+                        )
+                    }
                 }
-                Text(
-                    category.name,
-                    color = if (selected) Cm.Cyan else Cm.Text,
-                    fontSize = 14.sp,
-                    fontWeight = if (selected || icon != null) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                is CategoryRowItem.Entry -> {
+                    val category = row.category
+                    val selected = category.id == model.selected?.id
+                    val icon = when {
+                        category.id == FAVORITES -> AppIcons.Star
+                        category.id == RECENTS -> AppIcons.History
+                        // contrôle parental : le code PIN sera demandé
+                        model.isLocked(category) -> AppIcons.Lock
+                        else -> null
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 1.dp)
+                            .then(
+                                if (selected) {
+                                    Modifier.focusRequester(selectedFocus).onFocusChanged { selectedFocused = it.isFocused }
+                                } else Modifier
+                            )
+                            .tvClickable(selected = selected) { model.select(category) }
+                            .padding(start = if (row.indented) 16.dp else 10.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(width = 3.dp, height = 18.dp)
+                                .background(if (selected) Cm.Cyan else Color.Transparent, RoundedCornerShape(2.dp))
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        if (icon != null) {
+                            Icon(icon, contentDescription = null, tint = Cm.Cyan, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(
+                            category.name,
+                            color = if (selected) Cm.Cyan else Cm.Text,
+                            fontSize = 14.sp,
+                            fontWeight = if (selected || icon != null) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }

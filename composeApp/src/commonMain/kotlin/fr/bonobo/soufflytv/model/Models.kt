@@ -85,7 +85,7 @@ enum class Section(val label: String, val types: Set<ItemType>) {
     SERIES("Séries", setOf(ItemType.SERIES, ItemType.EPISODE)),
 }
 
-data class Category(val id: String, val name: String)
+data class Category(val id: String, val name: String, val sourceName: String? = null)
 
 @Serializable
 data class Channel(

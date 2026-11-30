@@ -58,14 +58,15 @@ class MergedProvider(
 
     override suspend fun categories(section: Section): List<Category> = coroutineScope {
         val matching = entries.filter { section in it.second.sections }
-        val prefixNames = matching.size > 1
+        val multi = matching.size > 1
         matching.map { (src, prov) ->
             async {
                 try {
                     prov.categories(section).map { cat ->
                         Category(
                             id = "${src.id}$SEP${cat.id}",
-                            name = if (prefixNames) "${src.name} · ${cat.name}" else cat.name,
+                            name = cat.name,
+                            sourceName = if (multi) src.name else null,
                         )
                     }
                 } catch (e: CancellationException) {
