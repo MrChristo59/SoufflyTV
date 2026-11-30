@@ -9,8 +9,9 @@ captures/
 *.apk
 *.aab
 
-# Signature : ne jamais publier la clé ni ses mots de passe
+# Signature & OAuth local : ne jamais publier les clés ni leurs secrets
 keystore.properties
+gdrive.properties
 *.jks
 *.keystore
 

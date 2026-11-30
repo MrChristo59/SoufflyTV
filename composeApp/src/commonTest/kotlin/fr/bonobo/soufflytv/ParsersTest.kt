@@ -30,6 +30,8 @@ import fr.bonobo.soufflytv.data.ratingValue
 import fr.bonobo.soufflytv.data.trailerUrl
 import fr.bonobo.soufflytv.data.runtimeLabel
 import fr.bonobo.soufflytv.data.LenientJson
+import fr.bonobo.soufflytv.data.buildDriveMultipartBody
+import fr.bonobo.soufflytv.data.parseDriveFirstFileId
 import fr.bonobo.soufflytv.data.parsePlexEpisodes
 import fr.bonobo.soufflytv.data.parsePlexMediaItems
 import fr.bonobo.soufflytv.data.parsePlexMovieInfo
@@ -340,5 +342,17 @@ class ParsersTest {
         assertEquals(2, seasons[1].number)
         assertEquals(listOf("E01 · Débuts"), seasons[1].episodes.map { it.name })
         assertEquals(45_000L, epOffsets["100"])
+    }
+
+    @Test
+    fun googleDriveHelpers() {
+        val body = buildDriveMultipartBody("bnd123", "soufflytv-sync.json", """{"ok":true}""")
+        assertTrue(body.contains("--bnd123"))
+        assertTrue(body.contains(""""name":"soufflytv-sync.json""""))
+        assertTrue(body.contains("""{"ok":true}"""))
+        assertTrue(body.endsWith("--bnd123--"))
+
+        assertEquals("file_abc", parseDriveFirstFileId("""{"files":[{"id":"file_abc","modifiedTime":"2026-01-01"}]}"""))
+        assertNull(parseDriveFirstFileId("""{"files":[]}"""))
     }
 }

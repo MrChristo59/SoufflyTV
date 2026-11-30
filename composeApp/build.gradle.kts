@@ -26,7 +26,9 @@ kotlin {
     sourceSets {
         val desktopMain by getting
 
-        commonMain.dependencies {
+        commonMain {
+            kotlin.srcDir(layout.buildDirectory.dir("generated/gdrive/kotlin"))
+            dependencies {
             implementation(compose.runtime)
             implementation(compose.foundation)
             implementation(compose.material3)
@@ -36,6 +38,7 @@ kotlin {
             implementation(libs.ktor.client.core)
             implementation(libs.coil.compose)
             implementation(libs.coil.network.ktor3)
+            }
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
@@ -82,6 +85,42 @@ val keystoreProperties = Properties().apply {
     if (file.exists()) file.inputStream().use { load(it) }
 }
 val hasReleaseKey = keystoreProperties.getProperty("storeFile") != null
+
+/*
+ * Identifiants OAuth Google Drive (facultatifs) : gdrive.properties à la racine du projet (ignoré par Git) :
+ *   clientId=xxxx.apps.googleusercontent.com
+ *   clientSecret=GOCSPX-...
+ * Permet d'embarquer les identifiants dans sa propre compilation (PC + Android/TV) sans les ressaisir sur chaque appareil.
+ */
+val generateGoogleDriveDefaults by tasks.registering {
+    val propsFile = rootProject.file("gdrive.properties")
+    val outDir = layout.buildDirectory.dir("generated/gdrive/kotlin/fr/bonobo/soufflytv/data")
+    inputs.files(files(propsFile).filter { it.exists() })
+    outputs.dir(outDir)
+    doLast {
+        val props = Properties()
+        if (propsFile.exists()) propsFile.inputStream().use { props.load(it) }
+        fun esc(s: String) = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")
+        val cid = esc(props.getProperty("clientId", "").trim())
+        val csec = esc(props.getProperty("clientSecret", "").trim())
+        val dir = outDir.get().asFile
+        dir.mkdirs()
+        dir.resolve("GoogleDriveDefaults.kt").writeText(
+            """
+            package fr.bonobo.soufflytv.data
+
+            internal object GoogleDriveDefaults {
+                const val CLIENT_ID: String = "$cid"
+                const val CLIENT_SECRET: String = "$csec"
+            }
+            """.trimIndent() + "\n"
+        )
+    }
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    dependsOn(generateGoogleDriveDefaults)
+}
 
 android {
     namespace = "fr.bonobo.soufflytv"

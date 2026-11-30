@@ -12,6 +12,12 @@ import androidx.compose.runtime.setValue
 import fr.bonobo.soufflytv.data.AccountBackup
 import fr.bonobo.soufflytv.data.AccountBackupCodec
 import fr.bonobo.soufflytv.data.EpgCache
+import fr.bonobo.soufflytv.data.GoogleDeviceCode
+import fr.bonobo.soufflytv.data.GoogleDriveClient
+import fr.bonobo.soufflytv.data.GoogleDriveConfig
+import fr.bonobo.soufflytv.data.GoogleDriveStore
+import fr.bonobo.soufflytv.data.GooglePollResult
+import fr.bonobo.soufflytv.data.IptvException
 import fr.bonobo.soufflytv.data.IptvProvider
 import fr.bonobo.soufflytv.data.LibraryStore
 import fr.bonobo.soufflytv.data.MergedProvider
@@ -72,6 +78,9 @@ class AppState {
 
     val library = LibraryStore(scope)
     val settings = SettingsStore(scope)
+    /** Synchronisation Google Drive (appDataFolder) : jetons stockés de façon sécurisée. */
+    val googleDrive = GoogleDriveStore(scope)
+    private val googleDriveClient = GoogleDriveClient(http)
     /** Rappels posés depuis le guide TV (prévenir N minutes avant, selon les réglages). */
     val reminders = ReminderStore(scope, leadMs = { settings.value.reminderMinutes * 60_000L })
     /** Contrôle parental (code PIN). */
@@ -120,7 +129,11 @@ class AppState {
             library.load()
             reminders.load()
             repository.load()
+            googleDrive.load()
             loaded = true
+            if (googleDrive.value.isReady && googleDrive.value.autoSync) {
+                launch { runCatching { pullGoogleDrive() } }
+            }
             if (settings.value.resumeLastChannel) resumeLastChannel()
             watchReminders()
         }
@@ -307,7 +320,12 @@ class AppState {
     fun saveSource(source: Source) {
         providers.remove(ALL_SOURCES_ID)
         browsers.remove(ALL_SOURCES_ID)
-        scope.launch { repository.save(source) }
+        scope.launch {
+            repository.save(source)
+            if (googleDrive.value.isReady && googleDrive.value.autoSync) {
+                runCatching { pushGoogleDrive() }
+            }
+        }
         back()
     }
 
@@ -321,7 +339,41 @@ class AppState {
             repository.remove(source.id)
             EpgCache.delete(source.id)
             if (source is Source.M3u && source.localFile != null) deleteAppFile(source.localFile)
+            if (googleDrive.value.isReady && googleDrive.value.autoSync) {
+                runCatching { pushGoogleDrive() }
+            }
         }
+    }
+
+    // ---------- Synchronisation Google Drive ----------
+
+    suspend fun requestGoogleDeviceCode(clientId: String): GoogleDeviceCode =
+        googleDriveClient.requestDeviceCode(clientId)
+
+    suspend fun pollGoogleDeviceCode(clientId: String, clientSecret: String, deviceCode: String): GooglePollResult =
+        googleDriveClient.pollDeviceCode(clientId, clientSecret, deviceCode)
+
+    suspend fun pushGoogleDrive(config: GoogleDriveConfig = googleDrive.value, full: Boolean = true): String {
+        if (!config.isReady) throw IptvException("Connecte Google Drive et choisis un mot de passe de chiffrement")
+        val encrypted = exportAccounts(config.syncPassword, full = full)
+        val updated = googleDriveClient.push(config, encrypted)
+        googleDrive.save(updated)
+        val n = sources.value.size
+        return "Sauvegarde envoyée sur Google Drive ($n source${if (n > 1) "s" else ""})"
+    }
+
+    suspend fun pullGoogleDrive(config: GoogleDriveConfig = googleDrive.value): ImportSummary {
+        if (!config.isReady) throw IptvException("Connecte Google Drive et choisis un mot de passe de chiffrement")
+        val (updated, text) = googleDriveClient.pull(config)
+        if (text == null) {
+            googleDrive.save(updated)
+            throw IptvException("Aucune sauvegarde SoufflyTV trouvée sur ton Google Drive")
+        }
+        val summary = importAccounts(text, config.syncPassword)
+        providers.remove(ALL_SOURCES_ID)
+        browsers.remove(ALL_SOURCES_ID)
+        googleDrive.save(updated)
+        return summary
     }
 
     // ---------- Sauvegarde des comptes ----------
