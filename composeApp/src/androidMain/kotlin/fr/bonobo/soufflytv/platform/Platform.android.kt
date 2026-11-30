@@ -326,3 +326,15 @@ private fun saveToDownloads(context: Context, fileName: String, content: String)
         SaveResult.Failed("Enregistrement impossible : ${e.message}")
     }
 }
+
+actual val supportsLocalDownloads: Boolean = false
+
+actual suspend fun downloadStreamToFile(
+    url: String,
+    headers: Map<String, String>,
+    subFolder: String,
+    baseName: String,
+    onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+): String = throw UnsupportedOperationException("Téléchargement local disponible sur PC uniquement")
+
+actual fun openDownloadsFolder(filePath: String?) = Unit

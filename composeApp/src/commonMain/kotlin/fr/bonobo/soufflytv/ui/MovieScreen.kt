@@ -46,12 +46,15 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 import fr.bonobo.soufflytv.AppState
+import fr.bonobo.soufflytv.DownloadState
 import fr.bonobo.soufflytv.data.formatDuration
 import fr.bonobo.soufflytv.model.Channel
 import fr.bonobo.soufflytv.model.MovieInfo
 import fr.bonobo.soufflytv.model.Source
 import fr.bonobo.soufflytv.platform.isTvBuild
+import fr.bonobo.soufflytv.platform.openDownloadsFolder
 import fr.bonobo.soufflytv.platform.rememberUrlOpener
+import fr.bonobo.soufflytv.platform.supportsLocalDownloads
 import fr.bonobo.soufflytv.ui.theme.Cm
 import fr.bonobo.soufflytv.ui.theme.MonoLabel
 import kotlinx.coroutines.CancellationException
@@ -177,6 +180,49 @@ fun MovieScreen(state: AppState, source: Source, channels: List<Channel>, index:
                             if (canPlayTrailer) {
                                 DetailButton("Bande-annonce", buttonsWidth, icon = AppIcons.Play) {
                                     trailerError = !openUrl(info.trailer!!)
+                                }
+                            }
+                            if (supportsLocalDownloads) {
+                                when (val dl = state.downloads[state.downloadKey(source.id, movie.id)]) {
+                                    is DownloadState.Running -> {
+                                        val pct = if (dl.totalBytes > 0) ((dl.downloadedBytes * 100) / dl.totalBytes).toInt() else -1
+                                        val mb = dl.downloadedBytes / (1024 * 1024)
+                                        val totalMb = dl.totalBytes / (1024 * 1024)
+                                        val label = if (pct >= 0) {
+                                            "Téléchargement : $pct % ($mb / $totalMb Mo)"
+                                        } else {
+                                            "Téléchargement : $mb Mo…"
+                                        }
+                                        Text(label, color = Cm.Cyan, fontSize = 13.sp)
+                                        if (pct >= 0) {
+                                            LinearProgressIndicator(
+                                                progress = { (dl.downloadedBytes.toFloat() / dl.totalBytes).coerceIn(0f, 1f) },
+                                                modifier = buttonsWidth.height(4.dp),
+                                                color = Cm.Cyan,
+                                                trackColor = Cm.SurfaceHigher,
+                                            )
+                                        }
+                                        DetailButton("✕  Annuler le téléchargement", buttonsWidth) {
+                                            state.cancelDownload(source.id, movie.id)
+                                        }
+                                    }
+                                    is DownloadState.Done -> {
+                                        Text("✓ Téléchargé en local", color = Cm.Success, fontSize = 13.sp)
+                                        DetailButton("Ouvrir dans l'explorateur", buttonsWidth, icon = AppIcons.File) {
+                                            openDownloadsFolder(dl.path)
+                                        }
+                                    }
+                                    is DownloadState.Failed -> {
+                                        Text("Erreur : ${dl.message}", color = Cm.Error, fontSize = 13.sp)
+                                        DetailButton("⬇  Réessayer le téléchargement", buttonsWidth) {
+                                            state.startDownload(source, movie, "Films", info.name)
+                                        }
+                                    }
+                                    null -> {
+                                        DetailButton("⬇  Télécharger", buttonsWidth) {
+                                            state.startDownload(source, movie, "Films", info.name)
+                                        }
+                                    }
                                 }
                             }
                         }
