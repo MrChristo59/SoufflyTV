@@ -47,6 +47,7 @@ import fr.bonobo.soufflytv.data.ParentalLock
 import fr.bonobo.soufflytv.Screen
 import fr.bonobo.soufflytv.data.detail
 import fr.bonobo.soufflytv.data.kindLabel
+import fr.bonobo.soufflytv.model.ALL_SOURCES_ID
 import fr.bonobo.soufflytv.model.Source
 import fr.bonobo.soufflytv.ui.theme.Cm
 import fr.bonobo.soufflytv.ui.theme.MonoLabel
@@ -58,11 +59,15 @@ fun SourcesScreen(state: AppState) {
     // Télécommande : le focus revient sur la dernière source ouverte (sinon la première)
     val sourceFocus = remember { FocusRequester() }
     var sourceFocused by remember { mutableStateOf(false) }
-    val focusId = state.focusMemory["sources"]?.takeIf { id -> sources.any { it.id == id } } ?: sources.firstOrNull()?.id
+    val focusId = state.focusMemory["sources"]?.takeIf { id ->
+        (id == ALL_SOURCES_ID && sources.size >= 2) || sources.any { it.id == id }
+    } ?: if (sources.size >= 2) ALL_SOURCES_ID else sources.firstOrNull()?.id
     KeepFocus(sourceFocus, focusId, state.loaded, isFocused = { sourceFocused || focusId == null })
     // « Reprendre » : dernières chaînes dont la source existe encore
     val recents = if (state.settings.value.showResumeRow) {
-        state.library.recents.filter { entry -> sources.any { it.id == entry.sourceId } }.take(15)
+        state.library.recents.filter { entry ->
+            sources.any { it.id == entry.sourceId } || (entry.sourceId == ALL_SOURCES_ID && sources.size >= 2)
+        }.take(15)
     } else emptyList()
 
     Column(Modifier.fillMaxSize()) {
@@ -95,6 +100,23 @@ fun SourcesScreen(state: AppState) {
                                         recents.filter { it.sourceId == entry.sourceId }.indexOf(entry).coerceAtLeast(0))
                                 }
                             }
+                        }
+                    }
+                    item { Spacer(Modifier.height(4.dp)) }
+                }
+                if (sources.size >= 2) {
+                    item(key = ALL_SOURCES_ID) {
+                        Box(Modifier.padding(horizontal = 16.dp)) {
+                            MergedSourceCard(
+                                sources = sources,
+                                modifier = if (focusId == ALL_SOURCES_ID) {
+                                    Modifier.focusRequester(sourceFocus).onFocusChanged { sourceFocused = it.isFocused }
+                                } else Modifier,
+                                onOpen = {
+                                    state.focusMemory["sources"] = ALL_SOURCES_ID
+                                    state.openAllSources()
+                                },
+                            )
                         }
                     }
                     item { Spacer(Modifier.height(4.dp)) }
@@ -150,6 +172,46 @@ fun SourcesScreen(state: AppState) {
                 TextButton(onClick = { toDelete = null }) { Text("Annuler") }
             },
         )
+    }
+}
+
+@Composable
+private fun MergedSourceCard(sources: List<Source>, modifier: Modifier = Modifier, onOpen: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Cm.Cyan.copy(alpha = 0.10f), shape)
+            .border(1.dp, Cm.Cyan.copy(alpha = 0.65f), shape)
+            .tvClickable(shape = shape, onClick = onOpen)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(AppIcons.Home, contentDescription = null, tint = Cm.Cyan, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Toutes les sources", color = Cm.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "UNIFIÉ",
+                    style = MonoLabel,
+                    color = Cm.Cyan,
+                    fontSize = 10.sp,
+                    modifier = Modifier
+                        .background(Cm.Cyan.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            Text(
+                sources.joinToString(" · ") { it.name },
+                color = Cm.TextMuted,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text("›", color = Cm.Cyan, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 

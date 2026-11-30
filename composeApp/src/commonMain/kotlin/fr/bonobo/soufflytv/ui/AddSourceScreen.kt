@@ -40,6 +40,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import fr.bonobo.soufflytv.AppState
+import fr.bonobo.soufflytv.data.PlexPin
+import fr.bonobo.soufflytv.data.PlexServerChoice
 import fr.bonobo.soufflytv.data.hostOf
 import fr.bonobo.soufflytv.data.isValidMac
 import fr.bonobo.soufflytv.data.newId
@@ -49,16 +51,19 @@ import fr.bonobo.soufflytv.data.toUserMessage
 import fr.bonobo.soufflytv.model.Source
 import fr.bonobo.soufflytv.platform.nowMillis
 import fr.bonobo.soufflytv.platform.rememberFilePicker
+import fr.bonobo.soufflytv.platform.rememberUrlOpener
 import fr.bonobo.soufflytv.platform.writeAppFile
 import fr.bonobo.soufflytv.ui.theme.Cm
 import fr.bonobo.soufflytv.ui.theme.MonoLabel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class Kind(val title: String, val hint: String) {
     M3U("Playlist", "M3U · M3U8"),
     XTREAM("Xtream Codes", "Identifiant + mot de passe"),
     STALKER("Portail MAC", "Stalker · Ministra"),
+    PLEX("Plex", "Serveur média"),
 }
 
 private sealed interface TestResult {
@@ -72,6 +77,7 @@ fun AddSourceScreen(state: AppState, editing: Source?) {
     val m3u = editing as? Source.M3u
     val xtream = editing as? Source.Xtream
     val stalker = editing as? Source.Stalker
+    val plex = editing as? Source.Plex
 
     val id = remember { editing?.id ?: newId() }
     var kind by remember {
@@ -79,6 +85,7 @@ fun AddSourceScreen(state: AppState, editing: Source?) {
             when (editing) {
                 is Source.Xtream -> Kind.XTREAM
                 is Source.Stalker -> Kind.STALKER
+                is Source.Plex -> Kind.PLEX
                 else -> Kind.M3U
             }
         )
@@ -110,8 +117,64 @@ fun AddSourceScreen(state: AppState, editing: Source?) {
     var deviceId2 by remember { mutableStateOf(stalker?.deviceId2 ?: "") }
     var signature by remember { mutableStateOf(stalker?.signature ?: "") }
 
+    // Plex
+    var plexManual by remember { mutableStateOf(plex != null) }
+    var plexServer by remember { mutableStateOf(plex?.server ?: "") }
+    var plexToken by remember { mutableStateOf(plex?.token ?: "") }
+    val plexClientId = remember { plex?.clientId ?: "soufflytv-$id" }
+    var plexPin by remember { mutableStateOf<PlexPin?>(null) }
+    var plexPinLoading by remember { mutableStateOf(false) }
+    var plexPinError by remember { mutableStateOf<String?>(null) }
+    var plexServers by remember { mutableStateOf<List<PlexServerChoice>>(emptyList()) }
+    var plexDiscovering by remember { mutableStateOf(false) }
+    val openUrl = rememberUrlOpener()
+
     var test by remember { mutableStateOf<TestResult?>(null) }
     val scope = rememberCoroutineScope()
+
+    // Polling du code PIN Plex tant qu'il n'est pas validé sur plex.tv/link
+    LaunchedEffect(plexPin) {
+        val pin = plexPin ?: return@LaunchedEffect
+        plexPinError = null
+        while (true) {
+            delay(2_000)
+            val token = try {
+                state.pollPlexPin(pin)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (!token.isNullOrBlank()) {
+                plexToken = token
+                plexDiscovering = true
+                plexPinError = null
+                // Lancer la découverte hors du LaunchedEffect(plexPin), car plexPin = null annule ce LaunchedEffect
+                scope.launch {
+                    try {
+                        val found = state.discoverPlexServers(token, plexClientId)
+                        plexServers = found
+                        if (found.isNotEmpty() && plexServer.isBlank()) {
+                            val first = found.first()
+                            plexServer = first.uri
+                            plexToken = first.accessToken
+                            if (name.isBlank()) name = first.name
+                        } else if (found.isEmpty()) {
+                            plexPinError = "Compte lié, mais aucun serveur Plex trouvé. Passe en mode Manuel pour saisir l'adresse."
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        plexPinError = e.toUserMessage()
+                    } finally {
+                        plexDiscovering = false
+                    }
+                }
+                plexPin = null
+                break
+            }
+        }
+    }
 
     val picker = rememberFilePicker(title = "Choisir une playlist M3U") { picked ->
         if (picked == null) {
@@ -154,6 +217,8 @@ fun AddSourceScreen(state: AppState, editing: Source?) {
                 serial.trim().ifBlank { null }, deviceId.trim().ifBlank { null },
                 deviceId2.trim().ifBlank { null }, signature.trim().ifBlank { null },
             )
+        Kind.PLEX -> if (plexServer.isBlank() || plexToken.isBlank()) null else
+            Source.Plex(id, name.ifBlank { hostOf(plexServer) }, plexServer.trim(), plexToken.trim(), plexClientId)
     }
 
     // Le résultat d'un test ne vaut que pour la configuration testée
@@ -172,9 +237,13 @@ fun AddSourceScreen(state: AppState, editing: Source?) {
             ) {
                 if (editing == null) {
                     SectionLabel("TYPE DE SOURCE")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Kind.entries.forEach { k ->
-                            KindCard(k, selected = k == kind, modifier = Modifier.weight(1f)) { kind = k }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Kind.entries.chunked(2).forEach { pair ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                pair.forEach { k ->
+                                    KindCard(k, selected = k == kind, modifier = Modifier.weight(1f)) { kind = k }
+                                }
+                            }
                         }
                     }
                 }
@@ -271,6 +340,138 @@ fun AddSourceScreen(state: AppState, editing: Source?) {
                             Field("Device ID", deviceId, { deviceId = it }, keyboardType = KeyboardType.Text)
                             Field("Device ID 2", deviceId2, { deviceId2 = it }, keyboardType = KeyboardType.Text)
                             Field("Signature", signature, { signature = it }, keyboardType = KeyboardType.Text)
+                        }
+                    }
+
+                    Kind.PLEX -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Pill("Code PIN (plex.tv/link)", selected = !plexManual) { plexManual = false }
+                            Pill("Manuel (URL + Token)", selected = plexManual) { plexManual = true }
+                        }
+
+                        if (!plexManual) {
+                            val startPin: () -> Unit = {
+                                scope.launch {
+                                    plexPinLoading = true
+                                    plexPinError = null
+                                    try {
+                                        plexPin = state.requestPlexPin(plexClientId)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Throwable) {
+                                        plexPinError = e.toUserMessage()
+                                    }
+                                    plexPinLoading = false
+                                }
+                            }
+
+                            val shape = RoundedCornerShape(12.dp)
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .border(1.dp, Cm.Outline, shape)
+                                    .background(Cm.Surface, shape)
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                when {
+                                    plexPinLoading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(Modifier.size(18.dp), color = Cm.Cyan, strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text("Demande d'un code à plex.tv…", color = Cm.TextMuted, fontSize = 14.sp)
+                                    }
+                                    plexDiscovering -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(Modifier.size(18.dp), color = Cm.Cyan, strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text("Compte lié ! Recherche de tes serveurs Plex…", color = Cm.TextMuted, fontSize = 14.sp)
+                                    }
+                                    plexPin != null -> {
+                                        val pin = plexPin!!
+                                        Text(
+                                            "Rends-toi sur plex.tv/link et saisis ce code :",
+                                            color = Cm.Text,
+                                            fontSize = 14.sp,
+                                        )
+                                        Text(
+                                            pin.code,
+                                            style = MonoLabel,
+                                            color = Cm.Cyan,
+                                            fontSize = 30.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 6.sp,
+                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            CircularProgressIndicator(Modifier.size(14.dp), color = Cm.Cyan, strokeWidth = 2.dp)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("En attente de validation…", color = Cm.TextMuted, fontSize = 13.sp)
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(onClick = { openUrl("https://plex.tv/link") }) {
+                                                Text("Ouvrir plex.tv/link")
+                                            }
+                                            TextButton(onClick = startPin) { Text("Nouveau code") }
+                                        }
+                                    }
+                                    plexServers.isNotEmpty() -> {
+                                        Text("Choisis ton serveur Plex :", color = Cm.Text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                        plexServers.forEach { srv ->
+                                            val chosen = plexServer == srv.uri && plexToken == srv.accessToken
+                                            val badge = when {
+                                                srv.local && !srv.relay -> "Local"
+                                                srv.relay -> "Relais"
+                                                else -> "Distant"
+                                            }
+                                            val cardShape = RoundedCornerShape(10.dp)
+                                            Column(
+                                                Modifier.fillMaxWidth()
+                                                    .border(1.dp, if (chosen) Cm.Cyan else Cm.Outline, cardShape)
+                                                    .background(if (chosen) Cm.Cyan.copy(alpha = 0.12f) else Cm.Background, cardShape)
+                                                    .tvClickable(selected = chosen, shape = cardShape) {
+                                                        plexServer = srv.uri
+                                                        plexToken = srv.accessToken
+                                                        if (name.isBlank()) name = srv.name
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(
+                                                        srv.name,
+                                                        color = if (chosen) Cm.Cyan else Cm.Text,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 14.sp,
+                                                        modifier = Modifier.weight(1f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(badge, style = MonoLabel, color = if (srv.local && !srv.relay) Cm.Success else Cm.TextMuted, fontSize = 11.sp)
+                                                }
+                                                Text(srv.uri, color = Cm.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                        TextButton(onClick = startPin) { Text("Reconnecter un autre compte Plex") }
+                                    }
+                                    else -> {
+                                        Text(
+                                            "Connecte ton compte Plex avec un code à 4 caractères sur plex.tv/link : tes serveurs (local et distant) seront détectés automatiquement.",
+                                            color = Cm.TextMuted,
+                                            fontSize = 13.sp,
+                                        )
+                                        OutlinedButton(onClick = startPin) { Text("Obtenir un code Plex") }
+                                    }
+                                }
+                                plexPinError?.let { Text(it, color = Cm.Error, fontSize = 13.sp) }
+                            }
+                        } else {
+                            Field(
+                                "Serveur Plex", plexServer, { plexServer = it },
+                                placeholder = "http://192.168.1.10:32400",
+                                supporting = "Adresse locale (port 32400) ou publique de ton serveur Plex",
+                            )
+                            Field(
+                                "Token Plex (X-Plex-Token)", plexToken, { plexToken = it },
+                                password = true,
+                                keyboardType = KeyboardType.Text,
+                                supporting = "Récupérable via le code PIN ou dans les infos XML d'un média Plex",
+                            )
                         }
                     }
                 }

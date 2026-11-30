@@ -310,7 +310,9 @@ fun PlayerScreen(state: AppState, screen: Screen.Player) {
     LaunchedEffect(controller, controller.durationMs) {
         if (live || resumed || controller.durationMs <= 0) return@LaunchedEffect
         resumed = true
-        val saved = state.library.position(resumeKey)
+        val local = state.library.position(resumeKey)
+        val remote = runCatching { provider.remotePosition(channel) }.getOrNull()
+        val saved = listOfNotNull(local, remote).maxOrNull()
         if (saved != null && saved > 30_000 && saved < controller.durationMs - 60_000) {
             controller.seekTo(saved)
             toast = "Reprise à ${formatDuration(saved)}"
@@ -320,12 +322,21 @@ fun PlayerScreen(state: AppState, screen: Screen.Player) {
         if (live) return@LaunchedEffect
         while (true) {
             delay(10_000)
-            if (controller.durationMs > 0) state.library.saveProgress(resumeKey, controller.positionMs, controller.durationMs)
+            if (controller.durationMs > 0) {
+                state.library.saveProgress(resumeKey, controller.positionMs, controller.durationMs)
+                state.reportPlaybackProgress(
+                    source, channel, controller.positionMs, controller.durationMs,
+                    if (controller.isPlaying) "playing" else "paused",
+                )
+            }
         }
     }
     DisposableEffect(controller) {
         onDispose {
-            if (!live && controller.durationMs > 0) state.library.saveProgress(resumeKey, controller.positionMs, controller.durationMs)
+            if (!live && controller.durationMs > 0) {
+                state.library.saveProgress(resumeKey, controller.positionMs, controller.durationMs)
+                state.reportPlaybackProgress(source, channel, controller.positionMs, controller.durationMs, "stopped")
+            }
         }
     }
 

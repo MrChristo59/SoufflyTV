@@ -29,7 +29,16 @@ import fr.bonobo.soufflytv.data.parseRuntimeMinutes
 import fr.bonobo.soufflytv.data.ratingValue
 import fr.bonobo.soufflytv.data.trailerUrl
 import fr.bonobo.soufflytv.data.runtimeLabel
+import fr.bonobo.soufflytv.data.LenientJson
+import fr.bonobo.soufflytv.data.parsePlexEpisodes
+import fr.bonobo.soufflytv.data.parsePlexMediaItems
+import fr.bonobo.soufflytv.data.parsePlexMovieInfo
+import fr.bonobo.soufflytv.data.parsePlexResources
+import fr.bonobo.soufflytv.data.parsePlexSections
+import fr.bonobo.soufflytv.model.Channel
+import fr.bonobo.soufflytv.model.Section
 import fr.bonobo.soufflytv.player.TrackOption
+import kotlinx.serialization.json.JsonObject
 import fr.bonobo.soufflytv.player.isAudioDescription
 import fr.bonobo.soufflytv.player.pickAudioTrack
 import kotlin.test.Test
@@ -207,6 +216,7 @@ class ParsersTest {
         val sources = listOf(
             Source.Xtream("x1", "Mon Xtream", "http://exemple.com:8080", "franck", "motdepasse"),
             Source.M3u("m1", "Playlist", "http://exemple.com/liste.m3u", null, null),
+            Source.Plex("p1", "Mon Plex", "http://192.168.1.10:32400", "tok_secret_123", "soufflytv-p1"),
         )
         val text = AccountBackupCodec.encode(AccountBackup(1L, sources, mapOf("p.m3u" to "#EXTM3U")), "secret123")
         assertFalse("motdepasse" in text) // identifiants illisibles sans le mot de passe
@@ -232,5 +242,103 @@ class ParsersTest {
         assertEquals("https://youtu.be/abc", trailerUrl(" https://youtu.be/abc "))
         assertEquals(null, trailerUrl(""))
         assertEquals(null, trailerUrl("pas une vidéo"))
+    }
+
+    @Test
+    fun plexParsing() {
+        val resourcesJson = """[
+          {
+            "name": "Mon NAS",
+            "provides": "server",
+            "accessToken": "srv-tok",
+            "connections": [
+              {"uri": "https://relay.plex.direct:8443", "local": false, "relay": true},
+              {"uri": "https://public.plex.direct:32400", "local": false, "relay": false},
+              {"uri": "http://192.168.1.20:32400", "local": true, "relay": false}
+            ]
+          },
+          {
+            "name": "Mon Téléphone",
+            "provides": "client",
+            "connections": [{"uri": "http://192.168.1.50:32500", "local": true, "relay": false}]
+          }
+        ]"""
+        val servers = parsePlexResources(resourcesJson, "fallback")
+        assertEquals(3, servers.size)
+        // Local direct en premier, puis distant, puis relais
+        assertEquals("http://192.168.1.20:32400", servers[0].uri)
+        assertTrue(servers[0].local && !servers[0].relay)
+        assertEquals("https://public.plex.direct:32400", servers[1].uri)
+        assertEquals("https://relay.plex.direct:8443", servers[2].uri)
+        assertTrue(servers[2].relay)
+
+        val sectionsJson = LenientJson.parseToJsonElement(
+            """{"MediaContainer":{"Directory":[
+              {"key":"1","type":"movie","title":"Films"},
+              {"key":"2","type":"show","title":"Séries"},
+              {"key":"3","type":"artist","title":"Musique"}
+            ]}}"""
+        ) as JsonObject
+        val sections = parsePlexSections(sectionsJson)
+        assertEquals(1, sections[Section.MOVIES]?.size)
+        assertEquals("Films", sections[Section.MOVIES]?.first()?.name)
+        assertEquals(1, sections[Section.SERIES]?.size)
+        assertEquals("Séries", sections[Section.SERIES]?.first()?.name)
+
+        val moviesJson = LenientJson.parseToJsonElement(
+            """{"MediaContainer":{"Metadata":[
+              {
+                "ratingKey":"42",
+                "title":"Inception",
+                "thumb":"/library/metadata/42/thumb/1",
+                "art":"/library/metadata/42/art/1",
+                "summary":"Un voleur dans les rêves.",
+                "audienceRating":8.8,
+                "year":2010,
+                "duration":8880000,
+                "addedAt":1700000000,
+                "viewOffset":120000,
+                "Genre":[{"tag":"Science-fiction"},{"tag":"Action"}],
+                "Director":[{"tag":"Christopher Nolan"}],
+                "Role":[{"tag":"Leonardo DiCaprio"},{"tag":"Elliot Page"}],
+                "Media":[{"Part":[{"key":"/library/parts/99/1/inception.mkv"}]}]
+              }
+            ]}}"""
+        ) as JsonObject
+        val parsedMovies = parsePlexMediaItems(moviesJson, "1", ItemType.MOVIE) { it?.let { p -> "http://plex$p" } }
+        assertEquals(1, parsedMovies.channels.size)
+        val m = parsedMovies.channels.first()
+        assertEquals("plex:42", m.id)
+        assertEquals("Inception", m.name)
+        assertEquals("/library/parts/99/1/inception.mkv", m.stream)
+        assertEquals("8.8", m.rating)
+        assertEquals(1_700_000_000_000L, m.added)
+        assertEquals(120_000L, parsedMovies.offsets["42"])
+
+        val metaObj = (moviesJson["MediaContainer"] as JsonObject)["Metadata"]!!.let {
+            (it as kotlinx.serialization.json.JsonArray).first() as JsonObject
+        }
+        val info = parsePlexMovieInfo(metaObj, m) { it?.let { p -> "http://plex$p" } }
+        assertEquals("Christopher Nolan", info.director)
+        assertEquals("Leonardo DiCaprio, Elliot Page", info.cast)
+        assertEquals("http://plex/library/metadata/42/art/1", info.backdrop)
+        assertTrue(info.meta!!.contains("2010"))
+        assertTrue(info.meta!!.contains("Science-fiction"))
+
+        val series = Channel(id = "plex:100", name = "Dark", stream = "100", type = ItemType.SERIES, categoryId = "2")
+        val leavesJson = LenientJson.parseToJsonElement(
+            """{"MediaContainer":{"Metadata":[
+              {"ratingKey":"102","parentIndex":2,"index":1,"title":"Débuts","Media":[{"Part":[{"key":"/library/parts/201/ep.mkv"}]}]},
+              {"ratingKey":"101","parentIndex":1,"index":2,"title":"Mensonges","Media":[{"Part":[{"key":"/library/parts/102/ep.mkv"}]}]},
+              {"ratingKey":"100","parentIndex":1,"index":1,"title":"Secrets","viewOffset":45000,"Media":[{"Part":[{"key":"/library/parts/101/ep.mkv"}]}]}
+            ]}}"""
+        ) as JsonObject
+        val (seasons, epOffsets) = parsePlexEpisodes(leavesJson, series) { it }
+        assertEquals(2, seasons.size)
+        assertEquals(1, seasons[0].number)
+        assertEquals(listOf("E01 · Secrets", "E02 · Mensonges"), seasons[0].episodes.map { it.name })
+        assertEquals(2, seasons[1].number)
+        assertEquals(listOf("E01 · Débuts"), seasons[1].episodes.map { it.name })
+        assertEquals(45_000L, epOffsets["100"])
     }
 }

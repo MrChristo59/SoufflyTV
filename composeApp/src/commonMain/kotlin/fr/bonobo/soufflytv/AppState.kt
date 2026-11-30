@@ -14,11 +14,18 @@ import fr.bonobo.soufflytv.data.AccountBackupCodec
 import fr.bonobo.soufflytv.data.EpgCache
 import fr.bonobo.soufflytv.data.IptvProvider
 import fr.bonobo.soufflytv.data.LibraryStore
+import fr.bonobo.soufflytv.data.MergedProvider
+import fr.bonobo.soufflytv.data.PlexPin
+import fr.bonobo.soufflytv.data.PlexServerChoice
 import fr.bonobo.soufflytv.data.SettingsStore
 import fr.bonobo.soufflytv.data.SourceRepository
 import fr.bonobo.soufflytv.data.createHttpClient
 import fr.bonobo.soufflytv.data.createProvider
+import fr.bonobo.soufflytv.data.discoverPlexServers
 import fr.bonobo.soufflytv.data.normalizeUrl
+import fr.bonobo.soufflytv.data.pollPlexPin
+import fr.bonobo.soufflytv.data.requestPlexPin
+import fr.bonobo.soufflytv.model.ALL_SOURCES_ID
 import fr.bonobo.soufflytv.model.Channel
 import fr.bonobo.soufflytv.model.ItemType
 import fr.bonobo.soufflytv.model.Section
@@ -221,15 +228,36 @@ class AppState {
     fun play(source: Source, channels: List<Channel>, index: Int) =
         navigate(Screen.Player(source, channels, index))
 
-    fun sourceById(id: String): Source? = sources.value.firstOrNull { it.id == id }
+    fun mergedSource(): Source.Merged = Source.Merged(count = sources.value.size)
+
+    fun openAllSources() = open(mergedSource())
+
+    fun sourceById(id: String): Source? =
+        if (id == ALL_SOURCES_ID && sources.value.size >= 2) mergedSource()
+        else sources.value.firstOrNull { it.id == id }
 
     // ---------- Sources ----------
 
+    private var mergedSnapshot: List<Source> = emptyList()
+
     fun provider(source: Source): IptvProvider {
+        if (source is Source.Merged) {
+            val current = sources.value
+            providers[ALL_SOURCES_ID]?.let { (_, provider) ->
+                if (mergedSnapshot == current) return provider
+            }
+            val merged = MergedProvider(current.map { it to provider(it) })
+            mergedSnapshot = current
+            providers[ALL_SOURCES_ID] = source to merged
+            browsers.remove(ALL_SOURCES_ID)
+            return merged
+        }
         providers[source.id]?.let { (cached, provider) -> if (cached == source) return provider }
         val provider = createProvider(source, http)
         providers[source.id] = source to provider
         browsers.remove(source.id)
+        providers.remove(ALL_SOURCES_ID)
+        browsers.remove(ALL_SOURCES_ID)
         return provider
     }
 
@@ -241,16 +269,44 @@ class AppState {
     /** Teste une source avant enregistrement ; garde la connexion pour éviter un second téléchargement. */
     suspend fun testSource(source: Source): String {
         val provider = provider(source)
-        val section = provider.sections.first()
-        val categories = provider.categories(section)
-        return if (source is Source.M3u) {
-            "Connexion réussie · ${provider.channels(section, null).size} chaînes, ${categories.size} catégories"
-        } else {
-            "Connexion réussie · ${categories.size} catégories"
+        return when (source) {
+            is Source.M3u -> {
+                val section = provider.sections.first()
+                val categories = provider.categories(section)
+                "Connexion réussie · ${provider.channels(section, null).size} chaînes, ${categories.size} catégories"
+            }
+            is Source.Plex -> {
+                val movies = provider.categories(Section.MOVIES).size
+                val series = provider.categories(Section.SERIES).size
+                "Connexion réussie · ${movies + series} bibliothèque(s) ($movies films, $series séries)"
+            }
+            else -> {
+                val section = provider.sections.first()
+                val categories = provider.categories(section)
+                "Connexion réussie · ${categories.size} catégories"
+            }
         }
     }
 
+    // ---------- Connexion Plex (code PIN + découverte) ----------
+
+    suspend fun requestPlexPin(clientId: String): PlexPin = requestPlexPin(http, clientId)
+
+    suspend fun pollPlexPin(pin: PlexPin): String? = pollPlexPin(http, pin)
+
+    suspend fun discoverPlexServers(token: String, clientId: String): List<PlexServerChoice> =
+        discoverPlexServers(http, token, clientId)
+
+    /** Envoie l'avancement de lecture au serveur (ex. Plex timeline/scrobble) sans bloquer l'interface. */
+    fun reportPlaybackProgress(source: Source, channel: Channel, positionMs: Long, durationMs: Long, playbackState: String) {
+        if (durationMs <= 0) return
+        val provider = provider(source)
+        scope.launch { provider.reportProgress(channel, positionMs, durationMs, playbackState) }
+    }
+
     fun saveSource(source: Source) {
+        providers.remove(ALL_SOURCES_ID)
+        browsers.remove(ALL_SOURCES_ID)
         scope.launch { repository.save(source) }
         back()
     }
@@ -258,6 +314,8 @@ class AppState {
     fun deleteSource(source: Source) {
         providers.remove(source.id)
         browsers.remove(source.id)
+        providers.remove(ALL_SOURCES_ID)
+        browsers.remove(ALL_SOURCES_ID)
         library.removeSource(source.id)
         scope.launch {
             repository.remove(source.id)

@@ -83,6 +83,8 @@ val Source.kindLabel: String
         is Source.M3u -> "M3U"
         is Source.Xtream -> "XTREAM"
         is Source.Stalker -> "STALKER"
+        is Source.Plex -> "PLEX"
+        is Source.Merged -> "TOUTES"
     }
 
 val Source.detail: String
@@ -90,6 +92,8 @@ val Source.detail: String
         is Source.M3u -> hostOf(url)
         is Source.Xtream -> "$username @ ${hostOf(server)}"
         is Source.Stalker -> "$mac @ ${hostOf(portal)}"
+        is Source.Plex -> hostOf(server)
+        is Source.Merged -> "$count sources réunies"
     }
 
 // ---------- JSON tolérant (les serveurs IPTV sont rarement rigoureux) ----------
@@ -213,4 +217,6 @@ fun Source.serverHost(): String? = when (this) {
     is Source.M3u -> url.takeIf { it.isNotBlank() }?.let(::hostOf)
     is Source.Xtream -> hostOf(server)
     is Source.Stalker -> hostOf(portal)
+    is Source.Plex -> hostOf(server)
+    is Source.Merged -> null
 }?.takeIf { it.isNotBlank() }

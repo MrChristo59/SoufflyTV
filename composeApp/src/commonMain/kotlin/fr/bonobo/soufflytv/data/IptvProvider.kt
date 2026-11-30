@@ -70,10 +70,18 @@ interface IptvProvider {
     /** Saisons et épisodes d'une série. */
     suspend fun seriesInfo(series: Channel): SeriesInfo =
         throw IptvException("Cette source ne propose pas de séries")
+
+    /** Position de reprise distante (ms), si le serveur suit la lecture (ex. Plex). */
+    suspend fun remotePosition(channel: Channel): Long? = null
+
+    /** Envoie l'avancement de lecture au serveur (ms) ; [state] = "playing", "paused" ou "stopped". */
+    suspend fun reportProgress(channel: Channel, positionMs: Long, durationMs: Long, state: String) {}
 }
 
 fun createProvider(source: Source, http: HttpClient): IptvProvider = when (source) {
     is Source.M3u -> M3uProvider(source, http)
     is Source.Xtream -> XtreamProvider(source, http)
     is Source.Stalker -> StalkerProvider(source, http)
+    is Source.Plex -> PlexProvider(source, http)
+    is Source.Merged -> MergedProvider(emptyList())
 }
