@@ -38,6 +38,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,6 +50,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import fr.bonobo.soufflytv.AppState
 import fr.bonobo.soufflytv.DownloadState
 import fr.bonobo.soufflytv.data.formatDuration
+import fr.bonobo.soufflytv.data.toUserMessage
 import fr.bonobo.soufflytv.model.Channel
 import fr.bonobo.soufflytv.model.MovieInfo
 import fr.bonobo.soufflytv.model.Source
@@ -181,6 +184,34 @@ fun MovieScreen(state: AppState, source: Source, channels: List<Channel>, index:
                                 DetailButton("Bande-annonce", buttonsWidth, icon = AppIcons.Play) {
                                     trailerError = !openUrl(info.trailer!!)
                                 }
+                            }
+                            val clipboard = LocalClipboardManager.current
+                            var copyStatus by remember(movie.id) { mutableStateOf<Pair<String, Boolean>?>(null) }
+                            var copying by remember(movie.id) { mutableStateOf(false) }
+                            DetailButton(
+                                if (copying) "Récupération du lien…" else "Copier le lien",
+                                buttonsWidth,
+                                icon = AppIcons.File,
+                            ) {
+                                if (copying) return@DetailButton
+                                copying = true
+                                copyStatus = null
+                                scope.launch {
+                                    copyStatus = try {
+                                        val url = state.resolveStreamUrl(source, movie)
+                                        clipboard.setText(AnnotatedString(url))
+                                        "✓ Lien copié dans le presse-papiers" to false
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Throwable) {
+                                        e.toUserMessage() to true
+                                    } finally {
+                                        copying = false
+                                    }
+                                }
+                            }
+                            copyStatus?.let { (msg, isErr) ->
+                                Text(msg, color = if (isErr) Cm.Error else Cm.Success, fontSize = 13.sp)
                             }
                             if (supportsLocalDownloads) {
                                 when (val dl = state.downloads[state.downloadKey(source.id, movie.id)]) {

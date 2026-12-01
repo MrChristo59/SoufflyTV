@@ -28,11 +28,21 @@ actual val playerOverlay: Boolean = false
 
 /**
  * Dossier de données :
- *  - Linux   : $XDG_DATA_HOME/soufflytv (par défaut ~/.local/share/soufflytv)
- *  - Windows : %APPDATA%\SoufflyTV
- *  - macOS   : ~/Library/Application Support/SoufflyTV
+ *  - Mode portable : dossier « data » à côté de SoufflyTV.exe (s'il existe déjà)
+ *  - Linux         : $XDG_DATA_HOME/soufflytv (par défaut ~/.local/share/soufflytv)
+ *  - Windows       : %APPDATA%\SoufflyTV
+ *  - macOS         : ~/Library/Application Support/SoufflyTV
  */
 private val dataDir: File by lazy {
+    // Mode portable : si un dossier « data » existe à côté de l'exécutable (ou du dossier courant), on l'utilise
+    val portableCandidates = listOfNotNull(
+        System.getProperty("compose.application.resources.dir")
+            ?.let { File(it).parentFile?.parentFile }
+            ?.let { File(it, "data") },
+        File("data"),
+    )
+    portableCandidates.firstOrNull { it.isDirectory }?.let { return@lazy it }
+
     val os = System.getProperty("os.name").lowercase()
     val home = System.getProperty("user.home")
     val dir = when {

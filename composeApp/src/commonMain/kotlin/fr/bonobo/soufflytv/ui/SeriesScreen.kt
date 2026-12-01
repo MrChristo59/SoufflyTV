@@ -36,6 +36,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -205,19 +207,61 @@ fun SeriesScreen(state: AppState, source: Source, series: Channel) {
                         }
                     }
                 }
+                val clipboard = LocalClipboardManager.current
+                var seasonCopyMsg by remember(series.id, season.number) { mutableStateOf<String?>(null) }
+                var copyingSeason by remember(series.id, season.number) { mutableStateOf(false) }
+                var copiedEpisodeId by remember(series.id, season.number) { mutableStateOf<String?>(null) }
+
                 val seasonTitle: @Composable () -> Unit = {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SectionLabel(
-                            "SAISON ${season.number} · ${season.episodes.size} ÉPISODE(S)",
-                            Modifier.weight(1f),
-                        )
-                        if (supportsLocalDownloads && season.episodes.isNotEmpty()) {
-                            TextButton(onClick = { state.downloadSeason(source, current.name, season) }) {
-                                Text("⬇ Télécharger la saison", fontSize = 12.sp)
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SectionLabel(
+                                "SAISON ${season.number} · ${season.episodes.size} ÉPISODE(S)",
+                                Modifier.weight(1f),
+                            )
+                            if (season.episodes.isNotEmpty()) {
+                                TextButton(
+                                    enabled = !copyingSeason,
+                                    onClick = {
+                                        copyingSeason = true
+                                        seasonCopyMsg = null
+                                        scope.launch {
+                                            try {
+                                                val urls = state.resolveSeasonUrls(source, season)
+                                                if (urls.isNotEmpty()) {
+                                                    clipboard.setText(AnnotatedString(urls.joinToString("\n")))
+                                                    seasonCopyMsg = "✓ ${urls.size} lien${if (urls.size > 1) "s" else ""} copié${if (urls.size > 1) "s" else ""}"
+                                                } else {
+                                                    seasonCopyMsg = "Aucun lien récupérable"
+                                                }
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Throwable) {
+                                                seasonCopyMsg = e.toUserMessage()
+                                            } finally {
+                                                copyingSeason = false
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Text(if (copyingSeason) "…" else "Copier les liens", fontSize = 12.sp)
+                                }
                             }
+                            if (supportsLocalDownloads && season.episodes.isNotEmpty()) {
+                                TextButton(onClick = { state.downloadSeason(source, current.name, season) }) {
+                                    Text("⬇ Saison", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        seasonCopyMsg?.let { msg ->
+                            Text(
+                                msg,
+                                color = if (msg.startsWith("✓")) Cm.Success else Cm.Error,
+                                fontSize = 12.sp,
+                            )
                         }
                     }
                 }
@@ -229,6 +273,19 @@ fun SeriesScreen(state: AppState, source: Source, series: Channel) {
                         i,
                         progress = state.library.position(key)?.takeIf { it > 30_000 }?.let { state.library.progress(key) },
                         watched = state.library.isWatched(key),
+                        copied = copiedEpisodeId == episode.id,
+                        onCopyLink = {
+                            scope.launch {
+                                try {
+                                    val url = state.resolveStreamUrl(source, episode)
+                                    clipboard.setText(AnnotatedString(url))
+                                    copiedEpisodeId = episode.id
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        },
                         download = if (supportsLocalDownloads) state.downloads[state.downloadKey(source.id, episode.id)] else null,
                         onDownload = if (supportsLocalDownloads) ({ state.startDownload(source, episode, seasonFolder, episode.name) }) else null,
                         onCancelDownload = if (supportsLocalDownloads) ({ state.cancelDownload(source.id, episode.id) }) else null,
@@ -331,6 +388,8 @@ private fun EpisodeRow(
     index: Int,
     progress: Float?,
     watched: Boolean,
+    copied: Boolean,
+    onCopyLink: () -> Unit,
     download: DownloadState?,
     onDownload: (() -> Unit)?,
     onCancelDownload: (() -> Unit)?,
@@ -392,8 +451,16 @@ private fun EpisodeRow(
                 Text("Erreur : ${download.message}", color = Cm.Error, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        Spacer(Modifier.width(4.dp))
+        TextButton(onClick = onCopyLink) {
+            Text(
+                if (copied) "✓ Copié" else "Lien",
+                style = MonoLabel,
+                color = if (copied) Cm.Success else Cm.TextMuted,
+                fontSize = 11.sp,
+            )
+        }
         if (onDownload != null) {
-            Spacer(Modifier.width(8.dp))
             when (download) {
                 is DownloadState.Running -> {
                     val pct = if (download.totalBytes > 0) "${(download.downloadedBytes * 100 / download.totalBytes)} %" else "${download.downloadedBytes / (1024 * 1024)} Mo"

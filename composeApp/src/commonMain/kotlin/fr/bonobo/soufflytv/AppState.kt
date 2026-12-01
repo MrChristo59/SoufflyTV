@@ -366,6 +366,24 @@ class AppState {
         }
     }
 
+    /** Résout l'URL directe d'un film ou d'un épisode (pour la copier dans le presse-papiers). */
+    suspend fun resolveStreamUrl(source: Source, channel: Channel): String =
+        provider(source).resolve(channel).url
+
+    /** Résout toutes les URLs d'une saison (une par ligne). */
+    suspend fun resolveSeasonUrls(source: Source, season: Season): List<String> {
+        val prov = provider(source)
+        return season.episodes.mapNotNull { ep ->
+            try {
+                prov.resolve(ep).url
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
     fun saveSource(source: Source) {
         providers.remove(ALL_SOURCES_ID)
         browsers.remove(ALL_SOURCES_ID)
