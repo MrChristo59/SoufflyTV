@@ -9,6 +9,8 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.key
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.FileDialog
@@ -26,11 +28,21 @@ actual val playerOverlay: Boolean = false
 
 /**
  * Dossier de données :
- *  - Linux   : $XDG_DATA_HOME/soufflytv (par défaut ~/.local/share/soufflytv)
- *  - Windows : %APPDATA%\SoufflyTV
- *  - macOS   : ~/Library/Application Support/SoufflyTV
+ *  - Mode portable : dossier « data » à côté de SoufflyTV.exe (s'il existe déjà)
+ *  - Linux         : $XDG_DATA_HOME/soufflytv (par défaut ~/.local/share/soufflytv)
+ *  - Windows       : %APPDATA%\SoufflyTV
+ *  - macOS         : ~/Library/Application Support/SoufflyTV
  */
 private val dataDir: File by lazy {
+    // Mode portable : si un dossier « data » existe à côté de l'exécutable (ou du dossier courant), on l'utilise
+    val portableCandidates = listOfNotNull(
+        System.getProperty("compose.application.resources.dir")
+            ?.let { File(it).parentFile?.parentFile }
+            ?.let { File(it, "data") },
+        File("data"),
+    )
+    portableCandidates.firstOrNull { it.isDirectory }?.let { return@lazy it }
+
     val os = System.getProperty("os.name").lowercase()
     val home = System.getProperty("user.home")
     val dir = when {
@@ -187,3 +199,134 @@ actual fun rememberUrlOpener(): (url: String) -> Boolean = remember {
 actual fun scheduleReminderNotification(reminder: fr.bonobo.soufflytv.data.Reminder, leadMs: Long) = Unit
 
 actual fun cancelReminderNotification(reminder: fr.bonobo.soufflytv.data.Reminder) = Unit
+
+// ---------- Téléchargement local (PC / Windows) ----------
+
+actual val supportsLocalDownloads: Boolean = true
+
+private fun downloadsRootDir(): File =
+    File(System.getProperty("user.home"), "Downloads/SoufflyTV").apply { mkdirs() }
+
+private fun sanitizeFileName(raw: String): String {
+    val cleaned = raw
+        .replace(Regex("""[<>:"/\\|?*\u0000-\u001F]"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+        .trimEnd('.')
+    return cleaned.take(120).ifBlank { "video" }
+}
+
+private fun guessVideoExtension(url: String, contentType: String?): String {
+    val path = url.substringBefore('?').substringBefore('#').lowercase()
+    if (path.endsWith(".m3u8")) {
+        throw fr.bonobo.soufflytv.data.IptvException(
+            "Ce flux est une playlist HLS (.m3u8) non téléchargeable directement"
+        )
+    }
+    val known = listOf(".mkv", ".mp4", ".avi", ".mov", ".ts", ".webm", ".m4v")
+    known.firstOrNull { path.endsWith(it) }?.let { return it }
+    val ct = contentType?.lowercase().orEmpty()
+    return when {
+        "matroska" in ct -> ".mkv"
+        "mp4" in ct -> ".mp4"
+        "mp2t" in ct -> ".ts"
+        "webm" in ct -> ".webm"
+        "msvideo" in ct -> ".avi"
+        else -> ".mp4"
+    }
+}
+
+actual suspend fun downloadStreamToFile(
+    url: String,
+    headers: Map<String, String>,
+    subFolder: String,
+    baseName: String,
+    onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+): String = withContext(Dispatchers.IO) {
+    val client = okhttp3.OkHttpClient.Builder()
+        .dns(SecureDns)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+
+    val reqBuilder = okhttp3.Request.Builder().url(url)
+    headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+    if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+        reqBuilder.header("User-Agent", fr.bonobo.soufflytv.data.DEFAULT_USER_AGENT)
+    }
+
+    val call = client.newCall(reqBuilder.build())
+    try {
+        call.execute().use { response ->
+            if (!response.isSuccessful) {
+                throw fr.bonobo.soufflytv.data.IptvException("Le serveur répond ${response.code}")
+            }
+            val body = response.body ?: throw fr.bonobo.soufflytv.data.IptvException("Réponse vide du serveur")
+            val finalUrl = response.request.url.toString()
+            val ext = guessVideoExtension(finalUrl, response.header("Content-Type"))
+
+            val dir = subFolder.split('/', '\\')
+                .map { sanitizeFileName(it) }
+                .filter { it.isNotBlank() }
+                .fold(downloadsRootDir()) { acc, part -> File(acc, part) }
+                .apply { mkdirs() }
+
+            val target = File(dir, sanitizeFileName(baseName) + ext)
+            val part = File(dir, target.name + ".part")
+
+            val total = body.contentLength()
+            var downloaded = 0L
+            var lastEmit = 0L
+            onProgress(0L, total)
+
+            try {
+                body.byteStream().use { input ->
+                    part.outputStream().buffered(64 * 1024).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            output.write(buffer, 0, n)
+                            downloaded += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmit >= 200L) {
+                                lastEmit = now
+                                onProgress(downloaded, total)
+                            }
+                        }
+                    }
+                }
+                onProgress(downloaded, total)
+                try {
+                    Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                } catch (_: Exception) {
+                    Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+                target.absolutePath
+            } catch (e: Throwable) {
+                part.delete()
+                throw e
+            }
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        call.cancel()
+        throw e
+    }
+}
+
+actual fun openDownloadsFolder(filePath: String?) {
+    val os = System.getProperty("os.name").orEmpty().lowercase()
+    val target = filePath?.let { File(it) }?.takeIf { it.exists() }
+    val dir = target?.parentFile ?: downloadsRootDir()
+    runCatching {
+        when {
+            os.contains("win") && target != null -> ProcessBuilder("explorer.exe", "/select,", target.absolutePath).start()
+            os.contains("win") -> ProcessBuilder("explorer.exe", dir.absolutePath).start()
+            os.contains("linux") -> ProcessBuilder("xdg-open", dir.absolutePath).start()
+            else -> java.awt.Desktop.getDesktop().open(dir)
+        }
+    }
+}

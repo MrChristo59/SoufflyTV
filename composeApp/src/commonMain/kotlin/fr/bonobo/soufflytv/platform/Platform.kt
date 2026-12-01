@@ -104,3 +104,18 @@ expect suspend fun checkDns(host: String, mode: fr.bonobo.soufflytv.data.DnsMode
 expect fun scheduleReminderNotification(reminder: fr.bonobo.soufflytv.data.Reminder, leadMs: Long)
 
 expect fun cancelReminderNotification(reminder: fr.bonobo.soufflytv.data.Reminder)
+
+/** true sur ordinateur (Windows / Linux / macOS) : téléchargement local de films et épisodes. */
+expect val supportsLocalDownloads: Boolean
+
+/** Télécharge un flux direct dans Téléchargements/SoufflyTV/[subFolder]/[baseName].<ext> et renvoie son chemin. */
+expect suspend fun downloadStreamToFile(
+    url: String,
+    headers: Map<String, String>,
+    subFolder: String,
+    baseName: String,
+    onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+): String
+
+/** Ouvre l'explorateur sur le fichier téléchargé (ou sur Téléchargements/SoufflyTV). */
+expect fun openDownloadsFolder(filePath: String? = null)
